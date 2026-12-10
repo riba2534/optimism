@@ -10,6 +10,8 @@ import (
 	"github.com/urfave/cli/v2"
 
 	opnodeflags "github.com/ethereum-optimism/optimism/op-node/flags"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/sync"
+	"github.com/ethereum-optimism/optimism/op-service/cliapp"
 )
 
 func newTestContext(t *testing.T, flags []cli.Flag, args []string) *cli.Context {
@@ -159,6 +161,89 @@ func TestVirtualCLI_Precedence_String(t *testing.T) {
 	if got := v.String("color"); got != "orange" {
 		t.Fatalf("override precedence failed: got %q want %q", got, "orange")
 	}
+}
+
+func TestVirtualCLI_Precedence_StringWithPerChainDefault(t *testing.T) {
+	// Per-chain flags are clones of the op-node flags, so they carry the same
+	// default as the vn.all clone. An unset per-chain default must not shadow an
+	// explicitly set global value.
+	flags := []cli.Flag{
+		&cli.StringFlag{Name: VNFlagGlobalPrefix + "color", Value: "blue"},
+		&cli.StringFlag{Name: "vn.1.color", Value: "blue"},
+	}
+
+	ctx := newTestContext(t, flags, []string{})
+	require.Equal(t, "blue", NewVirtualCLI(ctx, 1).String("color"))
+
+	ctx = newTestContext(t, flags, []string{"--" + VNFlagGlobalPrefix + "color=green"})
+	require.Equal(t, "green", NewVirtualCLI(ctx, 1).String("color"))
+
+	ctx = newTestContext(t, flags, []string{
+		"--" + VNFlagGlobalPrefix + "color=green",
+		"--vn.1.color=red",
+	})
+	require.Equal(t, "red", NewVirtualCLI(ctx, 1).String("color"))
+}
+
+const syncModeTestChainID uint64 = 11155420
+
+// resolveSyncMode drives the real supernode flag set through urfave/cli, including
+// ProtectFlags: it clones the Generic syncmode value per flag, so the per-chain
+// clone keeps its own default independent of the value parsed into vn.all.syncmode.
+func resolveSyncMode(t *testing.T, args ...string) string {
+	t.Helper()
+	app := cli.NewApp()
+	app.Flags = cliapp.ProtectFlags(FullDynamicFlags([]uint64{syncModeTestChainID}))
+	var got string
+	app.Action = func(ctx *cli.Context) error {
+		got = NewVirtualCLI(ctx, syncModeTestChainID).String(opnodeflags.SyncModeFlag.Name)
+		return nil
+	}
+	require.NoError(t, app.Run(append([]string{"op-supernode",
+		fmt.Sprintf("--%s=%d", ChainsFlag.Name, syncModeTestChainID),
+		"--" + L1NodeAddr.Name + "=http://localhost:8545",
+	}, args...)))
+	return got
+}
+
+func TestVirtualCLI_SyncModePrecedence(t *testing.T) {
+	globalFlag := "--" + VNFlagGlobalPrefix + opnodeflags.SyncModeFlag.Name
+	chainFlag := fmt.Sprintf("--%s%d.%s", VNFlagNamePrefix, syncModeTestChainID, opnodeflags.SyncModeFlag.Name)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "defaults",
+			want: sync.CLSyncString,
+		},
+		{
+			name: "global only",
+			args: []string{globalFlag + "=" + sync.ELSyncString},
+			want: sync.ELSyncString,
+		},
+		{
+			name: "per-chain only",
+			args: []string{chainFlag + "=" + sync.ELSyncString},
+			want: sync.ELSyncString,
+		},
+		{
+			name: "per-chain overrides global",
+			args: []string{globalFlag + "=" + sync.ELSyncString, chainFlag + "=" + sync.CLSyncString},
+			want: sync.CLSyncString,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, resolveSyncMode(t, tc.args...))
+		})
+	}
+}
+
+func TestVirtualCLI_SyncModeFromGlobalEnvVar(t *testing.T) {
+	t.Setenv("OP_SUPERNODE_VN_ALL_SYNCMODE", sync.ELSyncString)
+	require.Equal(t, sync.ELSyncString, resolveSyncMode(t))
 }
 
 func TestVirtualCLI_Precedence_Bool(t *testing.T) {

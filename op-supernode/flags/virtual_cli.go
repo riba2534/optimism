@@ -67,10 +67,19 @@ func (v *VirtualCLI) String(name string) string {
 		return val
 	}
 	cName := v.chainName(name)
+	gName := v.globalName(name)
+	// Explicitly set values take precedence over defaults: the per-chain flag is a
+	// clone of the op-node flag, so its default would otherwise shadow an explicitly
+	// set global value.
+	if v.inner.IsSet(cName) {
+		return v.inner.String(cName)
+	}
+	if v.inner.IsSet(gName) {
+		return v.inner.String(gName)
+	}
 	if s := v.inner.String(cName); s != "" {
 		return s
 	}
-	gName := v.globalName(name)
 	if s := v.inner.String(gName); s != "" {
 		return s
 	}
